@@ -1,0 +1,7 @@
+{
+  "name": "turn-usage-mods",
+  "owner": { "name": "turn-usage" },
+  "plugins": [
+    { "name": "turn-usage", "source": "./turn-usage", "description": "Shows time and weekly usage under each response; click for per-step breakdown" }
+  ]
+}
