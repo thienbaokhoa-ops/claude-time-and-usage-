@@ -3,31 +3,37 @@ import type { Register } from 'claude-code'
 
 import type { Step, Summary } from '../types'
 
-const history = atom({ plugin: 'turn-usage', key: 'history' } as const, [], { shape: 'history-1' })
+const history = atom({ plugin: 'turn-usage', key: 'history' } as const, [], { shape: 'history-2' })
 const open = atom({ plugin: 'turn-usage', key: 'open' } as const, [], { shape: 'open-1' })
 
 const fmt = (ms: number) => {
   const s = Math.round(ms / 1000)
   return `${Math.floor(s / 60)} minutes ${s % 60} seconds`
 }
-const pctText = (p: number) => `${p.toFixed(1)}%`
+// The engine reports weekly usage to one decimal, so the extra digit is always 0.
+const pctText = (p: number | null) => (p === null ? 'n/a' : `${p.toFixed(2)}%`)
+const tokensText = (n: number) => `${n.toLocaleString('en-US')} tokens`
 
-async function weekly($: any, fallback: number): Promise<number> {
+// Null when the engine has not reported the weekly window yet.
+async function weekly($: any): Promise<number | null> {
   const u = await $.session.usage()
   const w = (u.rateLimits ?? []).find((r: any) => r.kind === 'seven_day')
-  return w ? w.percentUsed : fallback
+  return w ? w.percentUsed : null
 }
+
+const diff = (from: number | null, to: number | null): number | null =>
+  from === null || to === null ? null : Math.max(0, to - from)
 
 export const register: Register = on => {
   let turnStart = 0
-  let turnPct = 0
-  let prevPct = 0
+  let turnPct: number | null = null
+  let prevPct: number | null = null
   let steps: Step[] = []
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       turnStart = await $.clock.now()
-      turnPct = prevPct = await weekly($, prevPct)
+      turnPct = prevPct = await weekly($)
       steps = []
     }
     return next(e)
@@ -38,24 +44,27 @@ export const register: Register = on => {
     const t0 = await $.clock.now()
     const res = yield* next(e)
     const ms = (await $.clock.now()) - t0
-    const now = await weekly($, prevPct)
+    const now = await weekly($)
     const tools = (res as any)?.toolUses?.map((t: any) => t.name ?? t.tool).filter(Boolean) ?? []
     steps.push({
       label: `Step ${e.index + 1}${tools.length ? ': ' + tools.join(', ') : ': answer'}`,
       ms,
-      pct: Math.max(0, now - prevPct),
+      pct: diff(prevPct, now),
+      tokens: (res as any)?.usage ? (res as any).usage.input_tokens + (res as any).usage.output_tokens : null,
     })
-    prevPct = now
+    prevPct = now ?? prevPct
     return res
   })
 
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
+      const now = await weekly($)
       const summary: Summary = {
         id: e.turnId,
         answer: e.answer,
         ms: e.durationMs,
-        pct: Math.max(0, (await weekly($, prevPct)) - turnPct),
+        pct: diff(turnPct, now),
+        tokens: e.usage ? e.usage.input_tokens + e.usage.output_tokens : null,
         steps: [...steps],
       }
       await update($, history, h => [...h, summary].slice(-100))
@@ -77,13 +86,13 @@ export const register: Register = on => {
         {await next(e)}
         <Button
           key="toggle"
-          label={`${fmt(s.ms)}-${pctText(s.pct)} weekly usage`}
+          label={`${fmt(s.ms)}-${pctText(s.pct)} weekly usage${s.tokens !== null ? ` (${tokensText(s.tokens)})` : ''}`}
           onPress={() => update($, open, v => (v.includes(s.id) ? v.filter(x => x !== s.id) : [...v, s.id]))}
         />
         {isOpen &&
           s.steps.map((st, i) => (
             <Text key={String(i)} dimColor>
-              {st.label} — {fmt(st.ms)}-{pctText(st.pct)} weekly usage
+              {st.label} — {fmt(st.ms)}-{pctText(st.pct)} weekly usage{st.tokens !== null ? ` (${tokensText(st.tokens)})` : ''}
             </Text>
           ))}
       </Box>
